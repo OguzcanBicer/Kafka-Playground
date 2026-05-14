@@ -1,0 +1,222 @@
+name: kafka-playground
+
+# Core infrastructure stack:
+#   - 3-broker KRaft Kafka cluster (combined controller + broker roles)
+#   - Confluent Schema Registry with FULL_TRANSITIVE compatibility
+#   - Kafka Connect with Debezium Postgres connector baked in (custom Dockerfile)
+#   - kafbat Kafka UI (the maintained fork of the archived Provectus UI)
+#   - Postgres 16 with wal_level=logical (Debezium-ready from Day 1)
+#
+# Listener strategy:
+#   PLAINTEXT://kafka-N:9092   → inter-broker + container-internal clients
+#   CONTROLLER://kafka-N:9093  → KRaft controller quorum
+#   EXTERNAL://localhost:1909N → host-machine clients (Spring Boot bootRun, kafka-console-*)
+
+x-kafka-common-env: &kafka-common-env
+  KAFKA_PROCESS_ROLES: broker,controller
+  KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka-1:9093,2@kafka-2:9093,3@kafka-3:9093
+  KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+  KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+  KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,CONTROLLER:PLAINTEXT,EXTERNAL:PLAINTEXT
+  # Production-grade durability from day 1
+  KAFKA_DEFAULT_REPLICATION_FACTOR: 3
+  KAFKA_MIN_INSYNC_REPLICAS: 2
+  KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 3
+  KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 3
+  KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 2
+  KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+  KAFKA_LOG_RETENTION_HOURS: 168
+  # Fixed cluster id — all three brokers must agree. Changing this requires
+  # `make down-clean` to wipe volumes; otherwise brokers refuse to join.
+  CLUSTER_ID: MkU3OEVBNTcwNTJENDM2Qg
+  KAFKA_HEAP_OPTS: "-Xms512m -Xmx512m"
+
+x-kafka-healthcheck: &kafka-healthcheck
+  test: ["CMD", "kafka-broker-api-versions", "--bootstrap-server", "localhost:9092"]
+  interval: 10s
+  timeout: 5s
+  retries: 10
+  start_period: 30s
+
+services:
+  # ─── Kafka brokers (KRaft) ──────────────────────────────────────────────
+  kafka-1:
+    image: confluentinc/cp-kafka:7.8.3
+    container_name: kafka-1
+    hostname: kafka-1
+    ports:
+      - "19092:19092"
+    environment:
+      <<: *kafka-common-env
+      KAFKA_NODE_ID: 1
+      KAFKA_LISTENERS: PLAINTEXT://0.0.0.0:9092,CONTROLLER://0.0.0.0:9093,EXTERNAL://0.0.0.0:19092
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka-1:9092,EXTERNAL://localhost:19092
+    volumes:
+      - kafka-1-data:/var/lib/kafka/data
+    mem_limit: 1g
+    healthcheck: *kafka-healthcheck
+    networks: [kafka-playground]
+
+  kafka-2:
+    image: confluentinc/cp-kafka:7.8.3
+    container_name: kafka-2
+    hostname: kafka-2
+    ports:
+      - "19093:19093"
+    environment:
+      <<: *kafka-common-env
+      KAFKA_NODE_ID: 2
+      KAFKA_LISTENERS: PLAINTEXT://0.0.0.0:9092,CONTROLLER://0.0.0.0:9093,EXTERNAL://0.0.0.0:19093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka-2:9092,EXTERNAL://localhost:19093
+    volumes:
+      - kafka-2-data:/var/lib/kafka/data
+    mem_limit: 1g
+    healthcheck: *kafka-healthcheck
+    networks: [kafka-playground]
+
+  kafka-3:
+    image: confluentinc/cp-kafka:7.8.3
+    container_name: kafka-3
+    hostname: kafka-3
+    ports:
+      - "19094:19094"
+    environment:
+      <<: *kafka-common-env
+      KAFKA_NODE_ID: 3
+      KAFKA_LISTENERS: PLAINTEXT://0.0.0.0:9092,CONTROLLER://0.0.0.0:9093,EXTERNAL://0.0.0.0:19094
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka-3:9092,EXTERNAL://localhost:19094
+    volumes:
+      - kafka-3-data:/var/lib/kafka/data
+    mem_limit: 1g
+    healthcheck: *kafka-healthcheck
+    networks: [kafka-playground]
+
+  # ─── Schema Registry ────────────────────────────────────────────────────
+  schema-registry:
+    image: confluentinc/cp-schema-registry:7.8.3
+    container_name: schema-registry
+    hostname: schema-registry
+    depends_on:
+      kafka-1: { condition: service_healthy }
+      kafka-2: { condition: service_healthy }
+      kafka-3: { condition: service_healthy }
+    ports:
+      - "8081:8081"
+    environment:
+      SCHEMA_REGISTRY_HOST_NAME: schema-registry
+      SCHEMA_REGISTRY_LISTENERS: http://0.0.0.0:8081
+      SCHEMA_REGISTRY_KAFKASTORE_BOOTSTRAP_SERVERS: PLAINTEXT://kafka-1:9092,PLAINTEXT://kafka-2:9092,PLAINTEXT://kafka-3:9092
+      # FULL_TRANSITIVE = readers and writers across ALL versions stay compatible.
+      # Strictest sane default; loosen per-subject only with a deliberate reason.
+      SCHEMA_REGISTRY_SCHEMA_COMPATIBILITY_LEVEL: full_transitive
+      SCHEMA_REGISTRY_HEAP_OPTS: "-Xmx512m"
+    mem_limit: 768m
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8081/subjects"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+    networks: [kafka-playground]
+
+  # ─── Kafka Connect (custom image — Debezium PG plugin baked in) ─────────
+  connect:
+    build:
+      context: ./infrastructure/connect
+      dockerfile: Dockerfile
+    image: kafka-playground/connect:7.8.3
+    container_name: connect
+    hostname: connect
+    depends_on:
+      kafka-1: { condition: service_healthy }
+      kafka-2: { condition: service_healthy }
+      kafka-3: { condition: service_healthy }
+      schema-registry: { condition: service_healthy }
+    ports:
+      - "8083:8083"
+    environment:
+      CONNECT_BOOTSTRAP_SERVERS: kafka-1:9092,kafka-2:9092,kafka-3:9092
+      CONNECT_GROUP_ID: kafka-playground-connect
+      CONNECT_CONFIG_STORAGE_TOPIC: _connect-configs
+      CONNECT_OFFSET_STORAGE_TOPIC: _connect-offsets
+      CONNECT_STATUS_STORAGE_TOPIC: _connect-status
+      CONNECT_CONFIG_STORAGE_REPLICATION_FACTOR: 3
+      CONNECT_OFFSET_STORAGE_REPLICATION_FACTOR: 3
+      CONNECT_STATUS_STORAGE_REPLICATION_FACTOR: 3
+      CONNECT_KEY_CONVERTER: org.apache.kafka.connect.storage.StringConverter
+      CONNECT_VALUE_CONVERTER: io.confluent.connect.avro.AvroConverter
+      CONNECT_VALUE_CONVERTER_SCHEMA_REGISTRY_URL: http://schema-registry:8081
+      CONNECT_REST_ADVERTISED_HOST_NAME: connect
+      CONNECT_PLUGIN_PATH: /usr/share/java,/usr/share/confluent-hub-components
+      KAFKA_HEAP_OPTS: "-Xms512m -Xmx768m"
+    mem_limit: 1g
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8083/connectors"]
+      interval: 15s
+      timeout: 5s
+      retries: 20
+      start_period: 60s
+    networks: [kafka-playground]
+
+  # ─── Kafka UI (kafbat fork) ─────────────────────────────────────────────
+  kafka-ui:
+    image: ghcr.io/kafbat/kafka-ui:latest
+    container_name: kafka-ui
+    depends_on:
+      kafka-1: { condition: service_healthy }
+      schema-registry: { condition: service_healthy }
+    ports:
+      - "8080:8080"
+    environment:
+      KAFKA_CLUSTERS_0_NAME: kafka-playground
+      KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: kafka-1:9092,kafka-2:9092,kafka-3:9092
+      KAFKA_CLUSTERS_0_SCHEMAREGISTRY: http://schema-registry:8081
+      KAFKA_CLUSTERS_0_KAFKACONNECT_0_NAME: connect
+      KAFKA_CLUSTERS_0_KAFKACONNECT_0_ADDRESS: http://connect:8083
+      DYNAMIC_CONFIG_ENABLED: "true"
+    mem_limit: 512m
+    networks: [kafka-playground]
+
+  # ─── Postgres (single instance, multiple databases) ─────────────────────
+  postgres:
+    image: postgres:16.6-alpine
+    container_name: postgres
+    hostname: postgres
+    ports:
+      - "5432:5432"
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: postgres
+    # wal_level=logical is required by Debezium's logical decoding (Day 2+).
+    # Set on Day 1 so we never need to recreate the volume to enable it later.
+    command:
+      - "postgres"
+      - "-c"
+      - "wal_level=logical"
+      - "-c"
+      - "max_replication_slots=10"
+      - "-c"
+      - "max_wal_senders=10"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+      - ./infrastructure/postgres/init:/docker-entrypoint-initdb.d:ro
+    mem_limit: 512m
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d postgres"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 10s
+    networks: [kafka-playground]
+
+volumes:
+  kafka-1-data:
+  kafka-2-data:
+  kafka-3-data:
+  postgres-data:
+
+networks:
+  kafka-playground:
+    name: kafka-playground
+    driver: bridge

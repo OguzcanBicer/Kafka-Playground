@@ -1,0 +1,72 @@
+spring:
+  application:
+    name: order-service
+  profiles:
+    # Falls back to 'local' when no SPRING_PROFILES_ACTIVE is supplied (IDE bootRun).
+    # Docker runs always pass --spring.profiles.active=docker explicitly.
+    default: local
+  datasource:
+    driver-class-name: org.postgresql.Driver
+  jpa:
+    hibernate:
+      ddl-auto: validate
+    properties:
+      hibernate:
+        format_sql: true
+        jdbc:
+          time_zone: UTC
+    open-in-view: false
+  flyway:
+    enabled: true
+    locations: classpath:db/migration
+    baseline-on-migrate: true
+  # Spring Boot's KafkaAdmin autoconfig reads these. Our app.kafka.* properties
+  # drive the custom typed producer factory; this block makes the same values
+  # available to KafkaAdmin (which creates the NewTopic beans on startup).
+  kafka:
+    bootstrap-servers: ${app.kafka.bootstrap-servers}
+    properties:
+      schema.registry.url: ${app.kafka.schema-registry-url}
+    admin:
+      # Fail-fast so a broken Kafka config crashes boot rather than dragging
+      # for 30s on every restart while emitting confusing AdminClient warnings.
+      fail-fast: true
+
+server:
+  port: 8090
+  shutdown: graceful
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,prometheus,metrics
+  endpoint:
+    health:
+      probes:
+        enabled: true
+      show-details: when-authorized
+  metrics:
+    tags:
+      service: ${spring.application.name}
+  tracing:
+    sampling:
+      probability: 1.0
+  otlp:
+    tracing:
+      # Overridden per-profile; default is local OTel Collector OTLP HTTP.
+      endpoint: http://localhost:4318/v1/traces
+
+app:
+  kafka:
+    bootstrap-servers: localhost:19092,localhost:19093,localhost:19094
+    schema-registry-url: http://localhost:8081
+    topics:
+      order-created: orders.order.created
+
+logging:
+  level:
+    root: INFO
+    com.kafkaplayground: DEBUG
+    org.springframework.kafka: INFO
+    org.apache.kafka: WARN

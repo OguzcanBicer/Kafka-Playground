@@ -1,0 +1,109 @@
+name: kafka-playground
+
+# Observability stack:
+#   - Prometheus     : metrics storage + scraper
+#   - Grafana        : visualisation; datasources auto-provisioned
+#   - Tempo          : trace storage (OTLP ingest via OTel Collector)
+#   - Loki           : log storage (OTLP ingest via OTel Collector)
+#   - OTel Collector : single ingest endpoint for apps; fans out to Tempo/Loki/Prometheus
+#
+# Run with the core stack:
+#   docker compose -f docker-compose.yml -f docker-compose.observability.yml up -d --build --wait
+
+services:
+  prometheus:
+    image: prom/prometheus:v2.55.1
+    container_name: prometheus
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./infrastructure/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus-data:/prometheus
+    command:
+      - "--config.file=/etc/prometheus/prometheus.yml"
+      - "--storage.tsdb.path=/prometheus"
+      - "--storage.tsdb.retention.time=7d"
+      - "--web.enable-lifecycle"
+      - "--enable-feature=exemplar-storage"
+    mem_limit: 512m
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:9090/-/healthy"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 10s
+    networks: [kafka-playground]
+
+  grafana:
+    image: grafana/grafana:11.4.0
+    container_name: grafana
+    depends_on:
+      - prometheus
+      - tempo
+      - loki
+    ports:
+      - "3000:3000"
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: admin
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_FEATURE_TOGGLES_ENABLE: traceqlEditor,traceToProfiles
+    volumes:
+      - ./infrastructure/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./infrastructure/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana-data:/var/lib/grafana
+    mem_limit: 384m
+    networks: [kafka-playground]
+
+  tempo:
+    image: grafana/tempo:2.6.1
+    container_name: tempo
+    command: ["-config.file=/etc/tempo/tempo.yml"]
+    ports:
+      - "3200:3200"   # Tempo HTTP API (Grafana queries here)
+    volumes:
+      - ./infrastructure/tempo/tempo.yml:/etc/tempo/tempo.yml:ro
+      - tempo-data:/var/tempo
+    mem_limit: 512m
+    networks: [kafka-playground]
+
+  loki:
+    image: grafana/loki:3.3.2
+    container_name: loki
+    command: ["-config.file=/etc/loki/loki-config.yml"]
+    ports:
+      - "3100:3100"
+    volumes:
+      - ./infrastructure/loki/loki-config.yml:/etc/loki/loki-config.yml:ro
+      - loki-data:/loki
+    mem_limit: 512m
+    networks: [kafka-playground]
+
+  otel-collector:
+    image: otel/opentelemetry-collector-contrib:0.115.1
+    container_name: otel-collector
+    command: ["--config=/etc/otel/otel-collector.yml"]
+    depends_on:
+      - tempo
+      - loki
+      - prometheus
+    ports:
+      - "4317:4317"   # OTLP gRPC — apps send traces/logs here
+      - "4318:4318"   # OTLP HTTP
+      - "8888:8888"   # Collector self-telemetry (Prometheus scrapes this)
+    volumes:
+      - ./infrastructure/otel/otel-collector.yml:/etc/otel/otel-collector.yml:ro
+    mem_limit: 384m
+    networks: [kafka-playground]
+
+volumes:
+  prometheus-data:
+  grafana-data:
+  tempo-data:
+  loki-data:
+
+networks:
+  kafka-playground:
+    name: kafka-playground
+    driver: bridge

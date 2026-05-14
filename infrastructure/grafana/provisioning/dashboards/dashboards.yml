@@ -1,0 +1,16 @@
+apiVersion: 1
+
+# Dashboard provider — drops JSON dashboards from the mounted dir into Grafana.
+# Day 6 will fill /infrastructure/grafana/dashboards with actual board definitions
+# (cluster overview, per-service consumer lag, saga rates, DLQ growth).
+providers:
+  - name: kafka-playground
+    orgId: 1
+    folder: kafka-playground
+    type: file
+    disableDeletion: false
+    updateIntervalSeconds: 30
+    allowUiUpdates: true
+    options:
+      path: /var/lib/grafana/dashboards
+      foldersFromFilesStructure: true

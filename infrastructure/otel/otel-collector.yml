@@ -1,0 +1,70 @@
+# OpenTelemetry Collector config — single ingest endpoint for all services.
+#
+# Flow:
+#   apps  --OTLP/gRPC:4317-->  collector  --otlp-->  Tempo  (traces)
+#                                         --otlphttp-> Loki  (logs)
+#
+# Metrics path is intentionally NOT routed through the collector — services
+# expose /actuator/prometheus and Prometheus scrapes them directly. Going via
+# the collector adds latency and a translation step that buys nothing here.
+
+receivers:
+  otlp:
+    protocols:
+      grpc:
+        endpoint: 0.0.0.0:4317
+      http:
+        endpoint: 0.0.0.0:4318
+
+processors:
+  # Drop traces/logs early if collector memory is under pressure — protects
+  # downstream Tempo/Loki from cascading OOM on burst.
+  memory_limiter:
+    check_interval: 1s
+    limit_percentage: 75
+    spike_limit_percentage: 25
+
+  # Standard batching — reduces per-span network overhead.
+  batch:
+    timeout: 10s
+    send_batch_size: 1024
+    send_batch_max_size: 2048
+
+  # Tag every span/log with cluster identity for multi-cluster aggregation later.
+  resource:
+    attributes:
+      - key: cluster.name
+        value: kafka-playground
+        action: upsert
+
+exporters:
+  otlp/tempo:
+    endpoint: tempo:4317
+    tls:
+      insecure: true
+
+  otlphttp/loki:
+    endpoint: http://loki:3100/otlp
+    tls:
+      insecure: true
+
+  # Debug exporter logs spans to collector stdout — kept on for Day 1 sanity,
+  # remove from the traces pipeline once everything is green.
+  debug:
+    verbosity: basic
+
+service:
+  pipelines:
+    traces:
+      receivers: [otlp]
+      processors: [memory_limiter, resource, batch]
+      exporters: [otlp/tempo, debug]
+    logs:
+      receivers: [otlp]
+      processors: [memory_limiter, resource, batch]
+      exporters: [otlphttp/loki]
+
+  telemetry:
+    metrics:
+      level: detailed
+      address: 0.0.0.0:8888

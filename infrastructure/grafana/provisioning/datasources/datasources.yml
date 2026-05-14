@@ -1,0 +1,54 @@
+apiVersion: 1
+
+# Datasources are provisioned at Grafana startup — no manual clicking required.
+# UIDs are stable so dashboards (Day 6+) can reference them deterministically.
+
+datasources:
+  - name: Prometheus
+    type: prometheus
+    uid: prometheus
+    access: proxy
+    url: http://prometheus:9090
+    isDefault: true
+    jsonData:
+      timeInterval: 15s
+      # Exemplars let us jump from a metric data point to the trace that produced it.
+      exemplarTraceIdDestinations:
+        - name: trace_id
+          datasourceUid: tempo
+
+  - name: Tempo
+    type: tempo
+    uid: tempo
+    access: proxy
+    url: http://tempo:3200
+    jsonData:
+      # Click a span -> jump to the related log lines in Loki.
+      tracesToLogsV2:
+        datasourceUid: loki
+        spanStartTimeShift: -1h
+        spanEndTimeShift: 1h
+        tags:
+          - key: service.name
+            value: service_name
+        filterByTraceID: true
+        filterBySpanID: false
+      tracesToMetrics:
+        datasourceUid: prometheus
+      serviceMap:
+        datasourceUid: prometheus
+      nodeGraph:
+        enabled: true
+
+  - name: Loki
+    type: loki
+    uid: loki
+    access: proxy
+    url: http://loki:3100
+    jsonData:
+      # Find a traceID="..." pattern in a log line and turn it into a Tempo link.
+      derivedFields:
+        - datasourceUid: tempo
+          matcherRegex: 'traceId=([a-f0-9]+)'
+          name: TraceID
+          url: '$${__value.raw}'

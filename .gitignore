@@ -1,0 +1,51 @@
+# Gradle
+.gradle/
+**/.gradle/
+build/
+**/build/
+!gradle/wrapper/gradle-wrapper.jar
+
+# Generated sources (Avro etc.)
+**/generated/**
+**/generated-sources/**
+
+# IDE — IntelliJ
+.idea/
+*.iml
+*.iws
+*.ipr
+out/
+
+# IDE — VS Code
+.vscode/
+
+# IDE — Eclipse
+.project
+.classpath
+.settings/
+bin/
+
+# OS
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Logs
+*.log
+logs/
+
+# Env files
+.env
+.env.local
+*.env.local
+
+# Test outputs
+**/test-results/
+**/jacoco/
+
+# Editor swap
+*~
+*.swp
+
+claude.md
+.claude

@@ -1,0 +1,17 @@
+spring:
+  application:
+    name: shipping-service
+
+server:
+  port: 8093
+  shutdown: graceful
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,prometheus,metrics
+  endpoint:
+    health:
+      probes:
+        enabled: true

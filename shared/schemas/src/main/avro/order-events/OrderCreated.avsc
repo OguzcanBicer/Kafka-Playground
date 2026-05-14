@@ -1,0 +1,53 @@
+{
+  "type": "record",
+  "name": "OrderCreated",
+  "namespace": "com.kafkaplayground.events.order",
+  "doc": "Emitted by order-service once a customer order has been accepted and persisted. Downstream consumers (inventory, payment, analytics) react to this event to begin the saga.",
+  "fields": [
+    {
+      "name": "orderId",
+      "type": { "type": "string", "logicalType": "uuid" },
+      "doc": "Globally unique order identifier (UUID v4)."
+    },
+    {
+      "name": "customerId",
+      "type": { "type": "string", "logicalType": "uuid" },
+      "doc": "Customer identifier (UUID v4)."
+    },
+    {
+      "name": "items",
+      "type": {
+        "type": "array",
+        "items": {
+          "type": "record",
+          "name": "OrderItem",
+          "fields": [
+            { "name": "sku", "type": "string", "doc": "Stock keeping unit." },
+            { "name": "quantity", "type": "int", "doc": "Units ordered (>= 1)." },
+            {
+              "name": "unitPrice",
+              "type": { "type": "bytes", "logicalType": "decimal", "precision": 18, "scale": 4 },
+              "doc": "Price per unit at the time the order was accepted. Frozen — never changes after emission."
+            }
+          ]
+        }
+      },
+      "doc": "Order line items. Order is significant — preserves the sequence the customer added them."
+    },
+    {
+      "name": "totalAmount",
+      "type": { "type": "bytes", "logicalType": "decimal", "precision": 18, "scale": 4 },
+      "doc": "Sum of unitPrice * quantity across all items. Computed by order-service, not by consumers."
+    },
+    {
+      "name": "createdAt",
+      "type": { "type": "long", "logicalType": "timestamp-millis" },
+      "doc": "Order acceptance timestamp (epoch millis, UTC). Producer wall-clock; consumers must not use as authoritative ordering for cross-partition events."
+    },
+    {
+      "name": "correlationId",
+      "type": "string",
+      "doc": "Application-level correlation id propagated from the upstream HTTP request. Matches the Kafka 'correlation-id' header on the same record."
+    }
+  ]
+}
